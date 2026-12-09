@@ -112,11 +112,18 @@ def find_tesseract(explicit: str | None = None) -> TesseractInfo:
 def _set_bundled_env(exe: Path) -> None:
     tessdata = exe.parent / "tessdata"
     if tessdata.is_dir():
+        if sys.platform == "win32":
+            from scansearch.winsupport import ascii_safe_dir
+
+            tessdata = ascii_safe_dir(tessdata, "tessdata", copy_contents=True)
         os.environ["TESSDATA_PREFIX"] = str(tessdata)
 
 
 def activate_tesseract(explicit: str | None = None) -> TesseractInfo:
     """Find Tesseract and make it the one OCRmyPDF will use (this process only)."""
+    from scansearch.winsupport import use_ascii_safe_temp
+
+    use_ascii_safe_temp()  # Tesseract on Windows cannot read non-ASCII temp paths
     info = find_tesseract(explicit)
     folder = str(info.executable.parent)
     current = os.environ.get("PATH", "")
