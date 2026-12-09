@@ -87,15 +87,18 @@ $env:TMP = $OldTemp
 
 # --- GUI launch -------------------------------------------------------------
 Write-Host "`nLaunching GUI..."
+$LogFile = Join-Path $env:SCANSEARCH_DATA_DIR "logs\scansearch.log"
+$LinesBefore = (Get-Content $LogFile).Count
 $gui = Start-Process -FilePath (Join-Path $App "ScanSearch.exe") -PassThru
 Start-Sleep -Seconds 15
 if ($gui.HasExited) { throw "GUI exited early (exit code $($gui.ExitCode))" }
 $gui.Refresh()
 Write-Host "GUI is running (window title: '$($gui.MainWindowTitle)')"
 Stop-Process -Id $gui.Id -Force
-$log = Get-Content (Join-Path $env:SCANSEARCH_DATA_DIR "logs\scansearch.log") -Raw
-if ($log -match "Traceback") { Write-Host $log; throw "Errors found in the application log" }
-if ($log -notmatch "Using Tesseract .* bundled=True") { Write-Host $log; throw "GUI did not find the bundled Tesseract" }
+$log = (Get-Content $LogFile | Select-Object -Skip $LinesBefore) -join "`n"
+Write-Host "GUI log:`n$log"
+if ($log -match "Traceback|ERROR") { throw "Errors found in the application log" }
+if ($log -notmatch "Using Tesseract .*bundled=True") { throw "GUI did not find the bundled Tesseract" }
 
 if (Test-Path (Join-Path $env:ProgramFiles "Tesseract-OCR-hidden-for-smoke-test")) {
     Rename-Item (Join-Path $env:ProgramFiles "Tesseract-OCR-hidden-for-smoke-test") "Tesseract-OCR"
