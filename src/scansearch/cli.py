@@ -44,6 +44,11 @@ def _build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("selftest", help="OCR a generated sample and verify the result")
     s.add_argument("--workdir", type=Path, help="keep test files in this folder")
 
+    m = sub.add_parser("sample", help="write a synthetic scanned PDF (for trying the app)")
+    m.add_argument("pdf", type=Path)
+    m.add_argument("--kind", choices=["scanned", "digital", "mixed", "rotated"],
+                   default="scanned")
+
     sub.add_parser("doctor", help="show dependency and folder information")
     return p
 
@@ -143,6 +148,18 @@ def cmd_selftest(args: argparse.Namespace) -> int:
     return 0 if res.passed else 1
 
 
+def cmd_sample(args: argparse.Namespace) -> int:
+    from scansearch import samples
+
+    args.pdf.parent.mkdir(parents=True, exist_ok=True)
+    {"scanned": samples.make_scanned_pdf,
+     "digital": samples.make_digital_pdf,
+     "mixed": samples.make_mixed_pdf,
+     "rotated": lambda p: samples.make_scanned_pdf(p, rotate=90)}[args.kind](args.pdf)
+    _out(f"Wrote {args.kind} sample: {args.pdf}")
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     _out(f"{APP_NAME} {__version__}  (frozen={paths.is_frozen()}, portable={paths.is_portable()})")
     _out(f"Python        : {sys.version.split()[0]} on {sys.platform}")
@@ -171,7 +188,7 @@ def run_cli(argv: list[str]) -> int:
     args = _build_parser().parse_args(argv)
     setup_logging(verbose=args.verbose)
     handlers = {"convert": cmd_convert, "inspect": cmd_inspect, "text": cmd_text,
-                "selftest": cmd_selftest, "doctor": cmd_doctor}
+                "selftest": cmd_selftest, "doctor": cmd_doctor, "sample": cmd_sample}
     try:
         return handlers[args.command](args)
     except deps.MissingDependencyError as exc:

@@ -48,3 +48,13 @@ def test_cli_inspect_and_text(tmp_path, capsys):
     assert "text" in capsys.readouterr().out
     assert run_cli(["text", str(pdf), "--contains", "riverside historical"]) == 0
     assert run_cli(["text", str(pdf), "--contains", "nonexistent phrase"]) == 1
+
+
+def test_cli_sample(tmp_path):
+    from scansearch.inspect_pdf import PageKind, analyze_pdf
+
+    for kind in ("scanned", "digital", "mixed", "rotated"):
+        out = tmp_path / "sub dir" / f"{kind}.pdf"
+        assert run_cli(["sample", str(out), "--kind", kind]) == 0
+        assert analyze_pdf(out).page_count >= 2
+    assert analyze_pdf(tmp_path / "sub dir" / "scanned.pdf").pages[0].kind is PageKind.SCANNED

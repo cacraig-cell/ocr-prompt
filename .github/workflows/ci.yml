@@ -1,0 +1,127 @@
+name: CI
+
+# Tests on Linux and Windows, then builds the portable Windows app, smoke-tests
+# it in a clean folder and uploads it as a downloadable artifact.
+on:
+  push:
+    branches: [main, "claude/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON_PREFERENCE: only-managed   # uv's Python builds include Tkinter
+  PYTHONUTF8: "1"
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install Tesseract (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd xvfb
+
+      - name: Install Tesseract (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          choco install tesseract -y --no-progress
+          "$env:ProgramFiles\Tesseract-OCR" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Lint
+        run: uv run ruff check src tests packaging
+
+      - name: Tests (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a uv run pytest -v
+
+      - name: Tests (Windows)
+        if: runner.os == 'Windows'
+        run: uv run pytest -v
+
+  build-windows:
+    name: Build portable Windows app
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install Tesseract OCR (to be bundled)
+        run: |
+          choco install tesseract -y --no-progress
+          Get-ChildItem "$env:ProgramFiles\Tesseract-OCR\tessdata" | Select-Object Name, Length
+
+      - name: Install build dependencies
+        run: uv sync --frozen --no-dev --group build
+
+      - name: Build
+        shell: pwsh
+        run: ./packaging/build_windows.ps1
+
+      - name: Smoke test in a clean folder (no Python, no system Tesseract)
+        shell: pwsh
+        run: ./packaging/smoke_test.ps1 -AppDir dist/ScanSearch
+
+      - name: Upload app folder (download, extract, run ScanSearch.exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScanSearch-windows-x64
+          path: dist/ScanSearch/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload release ZIP + checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-zip
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  draft-release:
+    # Only runs when a version tag (v1.2.3) is pushed by the maintainer.
+    # Creates a DRAFT release that must be reviewed and published by hand.
+    name: Draft GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-zip
+          path: release
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --draft --title "ScanSearch $GITHUB_REF_NAME" \
+            --notes-file docs/RELEASE_NOTES_TEMPLATE.md
