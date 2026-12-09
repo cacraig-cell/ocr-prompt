@@ -221,3 +221,18 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---- ScanSearch project additions ----
+# PyInstaller spec files are normally generated, but ours is hand-written.
+!packaging/*.spec
+# Never commit documents, indexes, or local app data.
+*.pdf
+!tests/fixtures/*.pdf
+*.sqlite
+*.sqlite3
+*.db
+UserData/
+scansearch-data/
+vendor/
+smoke/
+*.log

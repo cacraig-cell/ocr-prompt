@@ -1,0 +1,54 @@
+[project]
+name = "scansearch"
+version = "0.1.0"
+description = "Turn scanned PDFs into searchable PDFs, locally and offline."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+authors = [{ name = "ScanSearch contributors" }]
+dependencies = [
+    "ocrmypdf>=17.15,<18",   # OCR pipeline (MPL-2.0); uses Tesseract as an external program
+    "pypdfium2>=5",          # PDF rendering + text extraction (Apache-2.0 / BSD-3)
+    "pikepdf>=10",           # PDF structure access (MPL-2.0), already required by OCRmyPDF
+    "pillow>=11",            # images (MIT-CMU)
+    "platformdirs>=4",       # per-user data folders (MIT)
+]
+
+[project.scripts]
+scansearch = "scansearch.app:main"
+
+[project.gui-scripts]
+scansearch-gui = "scansearch.app:main_gui"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
+build = [
+    "pyinstaller>=6.11",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/scansearch"]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "ocr: tests that run Tesseract (slower)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
