@@ -725,7 +725,7 @@ def write_report(summary: BatchSummary, folder: Path | None = None) -> Path | No
     folder = folder or (paths.data_dir() / "reports")
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"batch-{datetime.now():%Y%m%d-%H%M%S}.csv"
+        path = unique_path(folder / f"batch-{datetime.now():%Y%m%d-%H%M%S}.csv")
         with open(path, "w", newline="", encoding="utf-8-sig") as fh:  # BOM: opens in Excel
             w = csv.writer(fh)
             w.writerow(["file", "status", "pages", "pages_ocr", "seconds", "output",

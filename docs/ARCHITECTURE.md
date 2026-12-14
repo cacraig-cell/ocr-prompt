@@ -36,6 +36,7 @@ src/scansearch/
   app.py           entry point: GUI with no arguments, CLI otherwise
   cli.py           command line (convert, inspect, text, sample, selftest, doctor)
   gui/             Tkinter window (background worker thread + event queue)
+  batch.py         batch processing: state database, planning, parallel workers, reports
   ocr.py           conversion engine: plan → OCRmyPDF → validate → atomic move
   inspect_pdf.py   per-page classification (text / scanned / partial / poor text)
   validate.py      output checks (opens, page count, page sizes, text present)
@@ -70,3 +71,36 @@ src/scansearch/
 6. Re-hash the original to prove it is unchanged.
 
 A failure in one file never stops the others; each produces a result with a readable reason.
+
+## Batch processing (`batch.py`)
+
+State lives in `processing.sqlite` in the user data folder. One row per
+(source file, output folder): SHA-256, size, modification time, a fingerprint of the
+settings that affect output, outcome, page counts, timing and the output file's SHA-256.
+No document text is stored.
+
+A batch runs in two passes:
+
+1. **Plan** – list PDFs (the output folder and temporary files are excluded), fingerprint
+   each one (the hash is re-used when size and modification time are unchanged), and
+   decide per file:
+   - *skip* – unchanged, same settings, earlier result still present;
+   - *not retried* – failed permanently before and unchanged;
+   - *duplicate* – identical content to another file in this batch or an earlier run;
+   - *convert* – everything else.
+   Output paths mirror the input folders. An existing output is replaced only when the
+   database proves ScanSearch wrote it for this source and its content is unchanged;
+   otherwise a free `name (2).pdf` is chosen.
+2. **Execute** – one file at a time in-process (with page-level progress), or several
+   worker processes (`spawn`, also inside the frozen Windows app). Each file is marked
+   `running` before it starts, so after a crash it simply runs again; leftover temporary
+   files are deleted. Temporary failures get one automatic retry. A CSV report is written
+   at the end.
+
+An OS-level file lock allows only one batch at a time per user (GUI and command line
+share the same history). It is released automatically if the process dies.
+
+Tesseract is limited to one thread per process (`OMP_THREAD_LIMIT=1`): parallelism comes
+from OCRmyPDF's page workers and from converting several files at once. Letting each
+Tesseract also start its own threads oversubscribed the CPU and was measured to be up to
+70× slower.

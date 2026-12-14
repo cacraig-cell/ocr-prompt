@@ -252,3 +252,13 @@ def test_files_with_roots_mirror_folders(library, tmp_path):
     run(files, out, workers=1, roots=[library])
     assert (out / "1923" / "minutes.pdf").is_file()
     assert (out / "letters" / "typed.pdf").is_file()
+
+
+def test_reports_never_overwrite_each_other(tmp_path):
+    from scansearch.batch import BatchSummary, write_report
+    from scansearch.ocr import ConversionResult
+
+    summary = BatchSummary(results=[ConversionResult(source=tmp_path / "a.pdf",
+                                                     status=Status.SKIPPED)])
+    paths = {write_report(summary, tmp_path) for _ in range(3)}
+    assert len(paths) == 3

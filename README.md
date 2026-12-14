@@ -9,7 +9,9 @@ Turn scanned PDFs into **searchable PDFs** (Ctrl+F works) — locally, offline, 
 - Every output is validated (opens, page count, page sizes, text present).
 - No cloud services, no accounts, no subscriptions.
 
-> **Status:** Phase 1 (searchable PDF conversion) + minimal desktop app.
+> **Status:** Phase 1 (searchable PDF conversion) is complete and validated on Windows 11
+> (v0.1.0). Phase 2 (batch
+> processing of large collections) is in development.
 > The portable Windows build is produced by GitHub Actions, passes an automated
 > clean-folder smoke test, and has been validated manually on Windows 11. Batch automation, search library and local AI
 > research features come next (see [Roadmap](#roadmap)).
@@ -30,17 +32,44 @@ Full manual test steps: [docs/WINDOWS_TEST_CHECKLIST.md](docs/WINDOWS_TEST_CHECK
 2. Choose where searchable copies go (default `Documents\ScanSearch Output`).
 3. Click **Convert**. Double-click a finished row to open the PDF.
 
+Searchable copies keep the folder structure: `Scans\1923\minutes.pdf` →
+`ScanSearch Output\1923\minutes.pdf`.
+
+### Large collections (batch processing)
+
+Point it at a whole folder tree and run **Convert** as often as you like:
+
+- Files converted before and unchanged since are skipped (**Done before**), so re-running
+  after adding new scans only processes the new ones.
+- Identical files (same content, different name or folder) are OCR'd once; the result is
+  reused (**Duplicate ✓**).
+- **Stop** finishes the files in progress; the next **Convert** continues where it left
+  off. The same happens after a crash or power cut.
+- A file that fails never stops the batch. Temporary failures are retried automatically;
+  files that fail permanently (password, damaged) aren't retried until they change or you
+  click **Retry failed**.
+- Changed source files are re-converted and replace their earlier result — but only if
+  ScanSearch made that result and nobody edited it. Any other existing file is never
+  overwritten (a `name (2).pdf` is created instead).
+- Several files are converted in parallel when that helps; the summary shows the speed in
+  pages per minute.
+- **Open report** shows a spreadsheet (CSV) of every file and its outcome.
+
 | Status | Meaning |
 |---|---|
 | Searchable ✓ | OCR added and checked |
 | Already searchable | The PDF already had good text; copied unchanged |
 | Check ⚠ | Converted, but some pages produced no text (blank, photo, handwriting, poor scan) |
 | Failed ✗ | Not converted; double-click for the reason (e.g. password-protected) |
+| Done before | Unchanged since an earlier successful run; skipped |
+| Duplicate ✓ | Same content as another file; its result was reused |
 
 Command line (also in the Windows build as `ScanSearch-cli.exe`):
 
 ```
-scansearch convert "C:\Scans" -o "D:\Searchable"   # files or folders
+scansearch convert "C:\Scans" -o "D:\Searchable"   # files or folders; re-run any time
+scansearch convert "C:\Scans" --retry-failed        # also retry earlier failures
+scansearch convert "C:\Scans" --reprocess           # ignore earlier runs
 scansearch inspect file.pdf                           # which pages need OCR
 scansearch text file.pdf --contains "phrase"          # verify searchability
 scansearch selftest                                   # end-to-end check
@@ -52,7 +81,7 @@ scansearch doctor                                     # dependency/folder info
 | What | Where |
 |---|---|
 | Application | wherever you extracted it (any folder, spaces OK) |
-| Settings, logs | `%LOCALAPPDATA%\ScanSearch` (Linux: `~/.local/share/ScanSearch`) |
+| Settings, logs, batch history, reports | `%LOCALAPPDATA%\ScanSearch` (Linux: `~/.local/share/ScanSearch`) |
 | Searchable PDFs | `Documents\ScanSearch Output` unless you choose another folder |
 | Portable mode | create `portable.txt` next to `ScanSearch.exe` → data stays in `UserData\` beside it |
 
@@ -84,8 +113,8 @@ Tests generate synthetic PDFs with known text — no real documents are used or 
 ## Roadmap
 
 1. ✅ Searchable PDF conversion engine + tests
-2. ✅ Portable Windows build validated on a real PC (Windows 11)
-3. Batch automation: file-hash tracking, resume, skip unchanged, retries, reports
+2. ✅ Portable Windows build validated on a real PC (Windows 11) — v0.1.0
+3. ⏳ Batch automation: file-hash tracking, resume, skip unchanged, retries, reports
 4. Search library: SQLite FTS5 index, phrase search, page numbers, snippets
 5. Optional local AI research with page-level citations (no cloud APIs)
 
