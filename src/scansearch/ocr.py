@@ -191,7 +191,6 @@ def run_ocrmypdf(
         language=list(settings.languages) or ["eng"],
         mode={Plan.SKIP: "skip", Plan.REDO: "redo", Plan.FORCE: "force"}[plan],
         rotate_pages=settings.rotate_pages,
-        rotate_pages_threshold=settings.rotate_threshold,
         output_type="pdfa" if settings.archival_pdfa else "pdf",
         optimize=1,                 # lossless only: never degrades page images
         jobs=settings.jobs or None,
@@ -200,6 +199,8 @@ def run_ocrmypdf(
         tesseract_timeout=600,
         use_threads=use_threads,
     )
+    if settings.rotate_pages:  # OCRmyPDF rejects a threshold without rotation
+        kwargs["rotate_pages_threshold"] = settings.rotate_threshold
     ocr_progress.set_callback(progress)
     try:
         exit_code = ocrmypdf.ocr(source, target, **kwargs)

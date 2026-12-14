@@ -141,3 +141,10 @@ def test_find_pdfs_recursive(tmp_path):
     found = find_pdfs([tmp_path / "a", tmp_path / "a" / "1.pdf"])
     assert sorted(p.name for p in found) == ["1.pdf", "2.PDF"]
     assert [p.name for p in find_pdfs([tmp_path / "a"], recursive=False)] == ["1.pdf"]
+
+
+def test_rotation_disabled(tmp_path, tesseract):
+    """Regression: turning off rotation must not break conversion."""
+    src = samples.make_scanned_pdf(tmp_path / "scan.pdf")
+    r = convert_pdf(src, tmp_path / "out", Settings(jobs=2, rotate_pages=False))
+    assert r.status is Status.CONVERTED, r.message
