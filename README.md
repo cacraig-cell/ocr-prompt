@@ -9,9 +9,9 @@ Turn scanned PDFs into **searchable PDFs** (Ctrl+F works) — locally, offline, 
 - Every output is validated (opens, page count, page sizes, text present).
 - No cloud services, no accounts, no subscriptions.
 
-> **Status:** Phase 1 (searchable PDF conversion) is complete and validated on Windows 11
-> (v0.1.0). Phase 2 (batch
-> processing of large collections) is in development.
+> **Status:** Phase 1 (searchable PDF conversion) is complete and validated on Windows 11.
+> Phase 2 (batch processing of large collections) is in testing; the first release will be
+> v0.2.0.
 > The portable Windows build is produced by GitHub Actions, passes an automated
 > clean-folder smoke test, and has been validated manually on Windows 11. Batch automation, search library and local AI
 > research features come next (see [Roadmap](#roadmap)).
@@ -113,7 +113,7 @@ Tests generate synthetic PDFs with known text — no real documents are used or 
 ## Roadmap
 
 1. ✅ Searchable PDF conversion engine + tests
-2. ✅ Portable Windows build validated on a real PC (Windows 11) — v0.1.0
+2. ✅ Portable Windows build validated on a real PC (Windows 11)
 3. ⏳ Batch automation: file-hash tracking, resume, skip unchanged, retries, reports
 4. Search library: SQLite FTS5 index, phrase search, page numbers, snippets
 5. Optional local AI research with page-level citations (no cloud APIs)
