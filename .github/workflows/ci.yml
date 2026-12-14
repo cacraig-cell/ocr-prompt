@@ -49,7 +49,7 @@ jobs:
         run: uv sync --frozen
 
       - name: Lint
-        run: uv run ruff check src tests packaging
+        run: uv run ruff check src tests packaging tools
 
       - name: Tests (Linux)
         if: runner.os == 'Linux'
