@@ -11,7 +11,7 @@ from pathlib import Path
 from scansearch import APP_NAME, __version__, deps, paths
 from scansearch.config import load_settings
 from scansearch.inspect_pdf import PdfOpenError, analyze_pdf, page_texts
-from scansearch.ocr import Status, convert_pdf, find_pdfs
+from scansearch.ocr import Status
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -28,10 +28,15 @@ def _build_parser() -> argparse.ArgumentParser:
     c.add_argument("--force", action="store_true", help="re-OCR every page (rasterizes text)")
     c.add_argument("--pdfa", action="store_true", help="write archival PDF/A")
     c.add_argument("--no-rotate", action="store_true", help="do not auto-rotate pages")
-    c.add_argument("--jobs", type=int, default=None, help="parallel workers (default: CPUs)")
+    c.add_argument("--jobs", type=int, default=None,
+                   help="CPU cores per file (default: automatic)")
+    c.add_argument("--workers", type=int, default=0,
+                   help="files converted at the same time (default: automatic)")
+    c.add_argument("--reprocess", action="store_true",
+                   help="convert again even if unchanged since the last run")
+    c.add_argument("--retry-failed", action="store_true",
+                   help="retry files that failed before even if unchanged")
     c.add_argument("--no-recursive", action="store_true", help="do not descend into subfolders")
-    c.add_argument("--overwrite", action="store_true",
-                   help="replace existing output files instead of adding (2), (3)...")
     c.add_argument("--report", type=Path, help="write a JSON report here")
 
     i = sub.add_parser("inspect", help="show which pages need OCR")
@@ -58,6 +63,8 @@ def _out(msg: str = "") -> None:
 
 
 def cmd_convert(args: argparse.Namespace) -> int:
+    from scansearch.batch import BatchOptions, BatchRunner
+
     settings = load_settings()
     if args.lang:
         settings = replace(settings, languages=args.lang.split("+"))
@@ -71,39 +78,38 @@ def cmd_convert(args: argparse.Namespace) -> int:
         settings = replace(settings, jobs=args.jobs)
     out_dir = args.output or settings.resolved_output_dir()
 
-    info = deps.activate_tesseract(settings.tesseract_path or None)
-    missing = deps.check_languages(info, settings.languages)
-    if missing:
-        _out(f"ERROR: language data not installed: {', '.join(missing)} "
-             f"(available: {', '.join(info.languages)})")
-        return 2
+    def on_event(e) -> None:
+        if e.kind == "planned":
+            _out(f"{e.total} PDF(s) found -> {out_dir}")
+        elif e.kind == "finished":
+            r = e.result
+            _out(f"[{e.index + 1}/{e.total}] {r.status.value.upper()}: {r.source}")
+            _out(f"    {r.message}" + (f" -> {r.output}" if r.output else "")
+                 + (f" ({r.seconds:.1f}s)" if r.seconds else ""))
+            for w in r.warnings:
+                _out(f"    warning: {w}")
 
-    files = find_pdfs(args.inputs, recursive=not args.no_recursive)
-    if not files:
+    opts = BatchOptions(inputs=args.inputs, output_dir=out_dir, settings=settings,
+                        workers=args.workers, skip_done=not args.reprocess,
+                        retry_failed=args.retry_failed, recursive=not args.no_recursive)
+    summary = BatchRunner(opts, on_event=on_event).run()
+    if not summary.results and not summary.not_processed:
         _out("No PDF files found.")
         return 1
-    _out(f"Converting {len(files)} PDF(s) -> {out_dir}")
-    results = []
-    for n, f in enumerate(files, 1):
-        _out(f"[{n}/{len(files)}] {f}")
-        r = convert_pdf(f, out_dir, settings, overwrite=args.overwrite)
-        results.append(r)
-        _out(f"    {r.status.value.upper()}: {r.message}"
-             + (f" -> {r.output}" if r.output else "") + f" ({r.seconds:.1f}s)")
-        for w in r.warnings:
-            _out(f"    warning: {w}")
-    failed = [r for r in results if r.status is Status.FAILED]
-    review = [r for r in results if r.status is Status.NEEDS_REVIEW]
-    _out(f"Done: {len(results) - len(failed)} ok, {len(review)} need review, "
-         f"{len(failed)} failed.")
+    _out(f"Done: {summary.text()}")
+    for r in summary.needs_attention:
+        _out(f"  needs attention: {r.source}  ({r.message})")
+    if summary.report_path:
+        _out(f"Report: {summary.report_path}")
     if args.report:
         args.report.write_text(json.dumps([{
             "source": str(r.source), "status": r.status.value,
             "output": str(r.output) if r.output else None, "plan": r.plan.value,
             "pages": r.pages, "ocr_pages": r.ocr_pages, "message": r.message,
             "warnings": r.warnings, "seconds": r.seconds,
-        } for r in results], indent=2), encoding="utf-8")
-    return 1 if failed else 0
+        } for r in summary.results], indent=2), encoding="utf-8")
+    failed = summary.count(Status.FAILED)
+    return 1 if failed else (3 if summary.stopped else 0)
 
 
 def cmd_inspect(args: argparse.Namespace) -> int:

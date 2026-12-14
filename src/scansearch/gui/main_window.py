@@ -18,8 +18,9 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from scansearch import APP_NAME, __version__, deps, paths
+from scansearch.batch import BatchEvent, BatchOptions, BatchRunner, BatchSummary
 from scansearch.config import Settings, load_settings, save_settings
-from scansearch.ocr import ConversionResult, Status, convert_pdf, find_pdfs
+from scansearch.ocr import ConversionResult, Status, find_pdfs
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +29,8 @@ STATUS_LABELS = {
     Status.ALREADY_SEARCHABLE: "Already searchable",
     Status.NEEDS_REVIEW: "Check ⚠",
     Status.FAILED: "Failed ✗",
+    Status.SKIPPED: "Done before",
+    Status.DUPLICATE: "Duplicate ✓",
 }
 
 
@@ -49,15 +52,20 @@ class MainWindow:
         self.root = root
         self.settings: Settings = load_settings()
         self.files: list[Path] = []
+        self.roots: list[Path] = []          # folders the user added
+        self.runner: BatchRunner | None = None
+        self.last_report: Path | None = None
         self.results: dict[str, ConversionResult] = {}
         self.events: queue.Queue = queue.Queue()
         self.worker: threading.Thread | None = None
+        self.total = 1
+        self.finished = 0
         self.cancel = threading.Event()
         self.tesseract: deps.TesseractInfo | None = None
 
         root.title(f"{APP_NAME} {__version__}")
         root.minsize(820, 600)
-        root.geometry("980x700")
+        root.geometry("1000x760")
         self._build_menu()
         self._build_ui()
         self.root.after(100, self._poll_events)
@@ -93,13 +101,13 @@ class MainWindow:
         ttk.Button(btns, text="Clear", command=self.clear_files).pack(side="left", padx=4)
 
         cols = ("status", "pages", "details")
-        self.tree = ttk.Treeview(files_box, columns=cols, height=10, selectmode="extended")
+        self.tree = ttk.Treeview(files_box, columns=cols, height=8, selectmode="extended")
         self.tree.heading("#0", text="File")
         self.tree.heading("status", text="Status")
         self.tree.heading("pages", text="Pages")
         self.tree.heading("details", text="Details")
         self.tree.column("#0", width=260)
-        self.tree.column("status", width=130, stretch=False)
+        self.tree.column("status", width=150, stretch=False)
         self.tree.column("pages", width=60, stretch=False, anchor="e")
         self.tree.column("details", width=300)
         scroll = ttk.Scrollbar(files_box, orient="vertical", command=self.tree.yview)
@@ -132,13 +140,23 @@ class MainWindow:
         self.force_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(row2, text="Force OCR on all pages",
                         variable=self.force_var).pack(side="left")
+        self.skip_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(row2, text="Skip files converted before",
+                        variable=self.skip_var).pack(side="left", padx=12)
 
         # Run
         run = ttk.LabelFrame(main, text="3. Convert", padding=6)
         run.pack(fill="x", **pad)
         self.convert_btn = ttk.Button(run, text="Convert", command=self.start)
         self.convert_btn.pack(side="left")
-        self.cancel_btn = ttk.Button(run, text="Stop after current file",
+        self.retry_btn = ttk.Button(run, text="Retry failed", command=self.retry_failed,
+                                    state="disabled")
+        self.retry_btn.pack(side="left", padx=(6, 0))
+        self.report_btn = ttk.Button(run, text="Open report", state="disabled",
+                                     command=lambda: self.last_report and open_path(
+                                         self.last_report))
+        self.report_btn.pack(side="right")
+        self.cancel_btn = ttk.Button(run, text="Stop after current file(s)",
                                      command=self.request_cancel, state="disabled")
         self.cancel_btn.pack(side="left", padx=6)
         self.progress = ttk.Progressbar(run, mode="determinate", maximum=1000)
@@ -178,6 +196,8 @@ class MainWindow:
     def add_folder(self) -> None:
         chosen = filedialog.askdirectory(title="Choose a folder (subfolders are included)")
         if chosen:
+            if Path(chosen) not in self.roots:
+                self.roots.append(Path(chosen))
             self._add([Path(chosen)])
 
     def remove_selected(self) -> None:
@@ -192,6 +212,7 @@ class MainWindow:
             return
         self.tree.delete(*self.tree.get_children())
         self.files.clear()
+        self.roots.clear()
         self.results.clear()
 
     def choose_output(self) -> None:
@@ -228,7 +249,12 @@ class MainWindow:
             force_ocr=self.force_var.get(),
         )
 
-    def start(self) -> None:
+    def retry_failed(self) -> None:
+        failed = [Path(k) for k, r in self.results.items() if r.status is Status.FAILED]
+        if failed:
+            self.start(only=failed, retry=True)
+
+    def start(self, only: list[Path] | None = None, retry: bool = False) -> None:
         if self._busy():
             return
         if self.tesseract is None:
@@ -252,40 +278,35 @@ class MainWindow:
             save_settings(replace(settings, force_ocr=False))
         except OSError:
             log.warning("Could not save settings", exc_info=True)
-        out_dir = settings.resolved_output_dir()
-        self.cancel.clear()
+        files = only or list(self.files)
+        for p in files:
+            if self.tree.exists(str(p)):
+                self.tree.set(str(p), "status", "Waiting")
+        opts = BatchOptions(inputs=files, output_dir=settings.resolved_output_dir(),
+                            settings=settings, skip_done=self.skip_var.get(),
+                            retry_failed=retry, roots=list(self.roots))
+        self.runner = BatchRunner(opts, on_event=lambda e: self.events.put(("batch", e)))
         self.convert_btn.configure(state="disabled")
+        self.retry_btn.configure(state="disabled")
         self.cancel_btn.configure(state="normal")
         self.progress["value"] = 0
-        for p in self.files:
-            self.tree.set(str(p), "status", "Waiting")
-        self.worker = threading.Thread(
-            target=self._work, args=(list(self.files), out_dir, settings), daemon=True)
+        self.worker = threading.Thread(target=self._work, daemon=True)
         self.worker.start()
 
     def request_cancel(self) -> None:
-        self.cancel.set()
-        self.status_var.set("Stopping after the current file…")
+        if self.runner:
+            self.runner.stop()
+        self.status_var.set("Stopping after the file(s) currently being converted…")
 
-    def _work(self, files: list[Path], out_dir: Path, settings: Settings) -> None:
-        total = len(files)
-        for n, f in enumerate(files):
-            if self.cancel.is_set():
-                break
-            self.events.put(("file_start", (n, total, f)))
-
-            def progress(stage, done, sub_total, n=n):
-                frac = (done / sub_total) if sub_total else 0.0
-                self.events.put(("file_progress", (n, total, stage, done, sub_total, frac)))
-
-            try:
-                r = convert_pdf(f, out_dir, settings, progress=progress)
-            except Exception as exc:  # noqa: BLE001 - keep the batch going
-                log.exception("Unexpected error converting %s", f)
-                r = ConversionResult(source=f, status=Status.FAILED,
-                                     message=f"Unexpected error: {exc}")
-            self.events.put(("file_done", (n, total, r)))
-        self.events.put(("all_done", out_dir))
+    def _work(self) -> None:
+        assert self.runner is not None
+        try:
+            self.runner.run()   # final "done" event carries the summary
+        except Exception as exc:  # noqa: BLE001 - report instead of dying silently
+            log.exception("Batch failed")
+            self.events.put(("batch", BatchEvent(kind="done", summary=BatchSummary(
+                results=[ConversionResult(source=Path("-"), status=Status.FAILED,
+                                          message=f"Unexpected error: {exc}")]))))
 
     def _poll_events(self) -> None:
         try:
@@ -306,41 +327,54 @@ class MainWindow:
         self.status_var.set("OCR engine missing - conversion is unavailable.")
         messagebox.showerror(APP_NAME, msg)
 
-    def _on_file_start(self, data) -> None:
-        n, total, f = data
-        self.tree.set(str(f), "status", "Working…")
-        self.tree.see(str(f))
-        self.status_var.set(f"File {n + 1} of {total}: {f.name}")
-        self.progress["value"] = 1000 * n / total
+    def _on_batch(self, e: BatchEvent) -> None:
+        if e.kind == "scanning":
+            self.status_var.set(f"Checking files {e.index + 1} of {e.total}…")
+        elif e.kind == "planned":
+            self.total = max(e.total, 1)
+            self.finished = 0
+        elif e.kind == "started":
+            iid = str(e.source)
+            if self.tree.exists(iid):
+                self.tree.set(iid, "status", "Working…")
+                self.tree.see(iid)
+            self.status_var.set(f"Converting {e.source.name}…")
+        elif e.kind == "progress":
+            self.status_var.set(f"{e.source.name}: {e.stage}")
+            self.progress["value"] = 1000 * (self.finished + 0.9 * e.fraction) / self.total
+        elif e.kind == "finished":
+            self.finished += 1
+            r = e.result
+            iid = str(r.source)
+            self.results[iid] = r
+            details = r.message + ("  " + " ".join(r.warnings) if r.warnings else "")
+            if self.tree.exists(iid):
+                self.tree.item(iid, values=(STATUS_LABELS[r.status], r.pages or "", details))
+            self.progress["value"] = 1000 * self.finished / self.total
+            self.status_var.set(f"{self.finished} of {self.total} files done")
+        elif e.kind == "done":
+            self._on_done(e.summary)
 
-    def _on_file_progress(self, data) -> None:
-        n, total, stage, done, sub_total, frac = data
-        if stage == "OCR" and sub_total:
-            self.status_var.set(f"File {n + 1} of {total}: OCR page {int(done)} of "
-                                f"{int(sub_total)}")
-            self.progress["value"] = 1000 * (n + 0.1 + 0.85 * frac) / total
-
-    def _on_file_done(self, data) -> None:
-        n, total, r = data
-        iid = str(r.source)
-        self.results[iid] = r
-        details = r.message + ("  " + " ".join(r.warnings) if r.warnings else "")
-        if self.tree.exists(iid):
-            self.tree.item(iid, values=(STATUS_LABELS[r.status], r.pages or "", details))
-        self.progress["value"] = 1000 * (n + 1) / total
-
-    def _on_all_done(self, out_dir: Path) -> None:
+    def _on_done(self, summary: BatchSummary) -> None:
         self.convert_btn.configure(state="normal")
         self.cancel_btn.configure(state="disabled")
-        counts: dict[Status, int] = {}
-        for r in self.results.values():
-            counts[r.status] = counts.get(r.status, 0) + 1
-        summary = ", ".join(f"{v} {STATUS_LABELS[k].rstrip(' ✓⚠✗').lower()}"
-                            for k, v in counts.items())
-        self.status_var.set(f"Finished: {summary}. Double-click a file to open it.")
-        if counts.get(Status.FAILED) or counts.get(Status.NEEDS_REVIEW):
-            messagebox.showwarning(APP_NAME, f"Finished: {summary}.\n\nDouble-click a row "
-                                   "marked Failed or Check for details.")
+        self.progress["value"] = 1000
+        has_failed = any(r.status is Status.FAILED for r in self.results.values())
+        self.retry_btn.configure(state="normal" if has_failed else "disabled")
+        self.last_report = summary.report_path
+        self.report_btn.configure(state="normal" if summary.report_path else "disabled")
+        text = summary.text()
+        self.status_var.set(f"Finished: {text}. Double-click a file to open it.")
+        attention = summary.needs_attention
+        if attention or summary.stopped:
+            lines = [f"• {r.source.name}: {r.message}" for r in attention[:10]]
+            if len(attention) > 10:
+                lines.append(f"… and {len(attention) - 10} more (see the report)")
+            messagebox.showwarning(
+                APP_NAME, ("Stopped. " if summary.stopped else "Finished. ") + text
+                + ("\n\nNeeds attention:\n" + "\n".join(lines) if lines else "")
+                + ("\n\nRun Convert again to continue where it stopped."
+                   if summary.stopped else ""))
 
     # ---------- help ----------
     def run_selftest(self) -> None:

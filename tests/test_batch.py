@@ -244,3 +244,11 @@ def test_report_has_no_document_text(library, tmp_path):
     summary, _ = run([library], tmp_path / "out", workers=1)
     content = Path(summary.report_path).read_text(encoding="utf-8-sig")
     assert "Riverside" not in content and "treasurer" not in content
+
+
+def test_files_with_roots_mirror_folders(library, tmp_path):
+    out = tmp_path / "out"
+    files = [library / "1923" / "minutes.pdf", library / "letters" / "typed.pdf"]
+    run(files, out, workers=1, roots=[library])
+    assert (out / "1923" / "minutes.pdf").is_file()
+    assert (out / "letters" / "typed.pdf").is_file()

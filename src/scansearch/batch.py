@@ -236,6 +236,9 @@ class BatchOptions:
     skip_done: bool = True        # skip files unchanged since a successful run
     retry_failed: bool = False    # also retry files that failed permanently before
     recursive: bool = True
+    # Folders the user chose; individual files inside them keep their relative
+    # sub-folder in the output (used by the GUI, which lists files one by one).
+    roots: list[Path] = field(default_factory=list)
 
 
 @dataclass
@@ -385,10 +388,8 @@ class BatchRunner:
             if item.is_dir():
                 for f in find_pdfs([item], recursive=self.opt.recursive, exclude=[out]):
                     pairs.append((f, out / f.relative_to(item)))
-            elif item.is_file():
-                pairs.append((item, out / item.name))
-            else:
-                pairs.append((item, out / item.name))  # reported as "not found" later
+            else:  # a file (or a missing path, reported as "not found" later)
+                pairs.append((item, out / self._relative_for(item)))
         seen: set[str] = set()
         unique: list[tuple[Path, Path]] = []
         for src, tgt in pairs:
@@ -396,6 +397,15 @@ class BatchRunner:
                 seen.add(_key(src))
                 unique.append((src, tgt))
         return unique
+
+    def _relative_for(self, file: Path) -> Path:
+        resolved = file.resolve()
+        for root in self.opt.roots:
+            try:
+                return resolved.relative_to(Path(root).resolve())
+            except ValueError:
+                continue
+        return Path(file.name)
 
     def plan(self) -> list[BatchItem]:
         pairs = self._sources_with_targets()
