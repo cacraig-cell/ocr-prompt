@@ -15,8 +15,18 @@ def _ensure_streams() -> None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
 
 
-def main(argv: list[str] | None = None) -> int:
+def _setup_multiprocessing() -> None:
     multiprocessing.freeze_support()  # required for OCRmyPDF workers in a frozen app
+    # Same start method on every OS (Windows only has "spawn"); "fork" from a
+    # multi-threaded process (GUI, batch runner) can deadlock on Linux.
+    try:
+        multiprocessing.set_start_method("spawn")
+    except RuntimeError:
+        pass  # already set
+
+
+def main(argv: list[str] | None = None) -> int:
+    _setup_multiprocessing()
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         return main_gui()
@@ -27,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def main_gui() -> int:
-    multiprocessing.freeze_support()
+    _setup_multiprocessing()
     _ensure_streams()
     from scansearch.winsupport import hide_child_console_windows
 

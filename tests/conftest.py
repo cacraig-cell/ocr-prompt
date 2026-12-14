@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import multiprocessing
+
 import pytest
 
 from scansearch import deps
+
+
+def pytest_configure(config):
+    # Match the application (scansearch.app): spawn worker processes on every OS.
+    multiprocessing.set_start_method("spawn", force=True)
 
 
 @pytest.fixture(autouse=True)

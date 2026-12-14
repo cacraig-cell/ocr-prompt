@@ -45,6 +45,9 @@ class Status(enum.StrEnum):
     NEEDS_REVIEW = "needs_review"           # output written, but some pages look doubtful
     ALREADY_SEARCHABLE = "already_searchable"  # no OCR needed
     FAILED = "failed"
+    # Batch-level outcomes (no conversion attempted this time)
+    SKIPPED = "skipped"                     # unchanged since an earlier successful run
+    DUPLICATE = "duplicate"                 # same content as another file; result reused
 
 
 class Plan(enum.StrEnum):
@@ -66,6 +69,8 @@ class ConversionResult:
     warnings: list[str] = field(default_factory=list)
     seconds: float = 0.0
     validation: ValidationReport | None = None
+    source_sha256: str = ""
+    retryable: bool = False     # failure might succeed on a second attempt
 
     @property
     def ok(self) -> bool:
@@ -166,9 +171,19 @@ def _friendly_ocrmypdf_error(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+def _is_retryable(exc: Exception) -> bool:
+    """Problems with the document itself won't change on retry; others might."""
+    import ocrmypdf.exceptions as ox
+
+    permanent = (ox.EncryptedPdfError, ox.DigitalSignatureError, ox.InputFileError,
+                 ox.PriorOcrFoundError, ox.MissingDependencyError, ox.BadArgsError)
+    return not isinstance(exc, permanent)
+
+
 def run_ocrmypdf(
     source: Path, target: Path, plan: Plan, settings: Settings,
     progress: ProgressCallback | None = None,
+    use_threads: bool = False,
 ) -> None:
     import ocrmypdf
 
@@ -183,6 +198,7 @@ def run_ocrmypdf(
         progress_bar=True,          # routed to our callback by the plugin below
         plugins=["scansearch.ocr_progress"],
         tesseract_timeout=600,
+        use_threads=use_threads,
     )
     ocr_progress.set_callback(progress)
     try:
@@ -200,8 +216,16 @@ def convert_pdf(
     settings: Settings | None = None,
     progress: ProgressCallback | None = None,
     overwrite: bool = False,
+    target: Path | None = None,
+    source_hash: str | None = None,
+    use_threads: bool = False,
 ) -> ConversionResult:
-    """Convert one PDF. Never raises for document problems; returns a result."""
+    """Convert one PDF. Never raises for document problems; returns a result.
+
+    ``target`` - exact output path chosen by the caller (it may be replaced);
+    otherwise ``output_dir/<name>``, never replacing an existing file unless
+    ``overwrite``.  ``source_hash`` - SHA-256 already computed by the caller.
+    """
     settings = settings or Settings()
     source = Path(source)
     start = time.monotonic()
@@ -221,11 +245,13 @@ def convert_pdf(
         return done(Status.FAILED, "This file is not a PDF.")
 
     try:
-        before_hash = sha256_file(source)
+        before_hash = source_hash or sha256_file(source)
+        result.source_sha256 = before_hash
         analysis = analyze_pdf(source)
     except PdfOpenError as exc:
         return done(Status.FAILED, str(exc))
     except OSError as exc:
+        result.retryable = True
         return done(Status.FAILED, f"Could not read the file: {exc}")
     result.pages = analysis.page_count
     if analysis.page_count == 0:
@@ -238,14 +264,26 @@ def convert_pdf(
              analysis.summary, plan.value)
 
     try:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        target = output_path_for(source, output_dir, overwrite=overwrite)
+        if target is None:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            target = output_path_for(source, output_dir, overwrite=overwrite)
+        else:
+            if target.resolve() == source.resolve():
+                raise ConversionError("The output file would replace the original.")
+            target.parent.mkdir(parents=True, exist_ok=True)
     except (OSError, ConversionError) as exc:
         return done(Status.FAILED, str(exc))
 
     if plan is Plan.NONE:
         if settings.copy_already_searchable:
-            shutil.copy2(source, target)
+            tmp_copy = target.with_name(f".{target.stem}.partial-{os.getpid()}.pdf")
+            try:
+                shutil.copy2(source, tmp_copy)
+                os.replace(tmp_copy, target)
+            except OSError as exc:
+                tmp_copy.unlink(missing_ok=True)
+                result.retryable = True
+                return done(Status.FAILED, f"Could not write the copy: {exc}")
             result.output = target
         return done(Status.ALREADY_SEARCHABLE, "Already searchable; no OCR needed.")
 
@@ -255,7 +293,7 @@ def convert_pdf(
     )
     tmp = target.with_name(f".{target.stem}.partial-{os.getpid()}.pdf")
     try:
-        run_ocrmypdf(source, tmp, plan, settings, progress)
+        run_ocrmypdf(source, tmp, plan, settings, progress, use_threads=use_threads)
         report = validate_output(analysis, tmp, result.ocr_pages)
         result.validation = report
         if report.errors:
@@ -270,6 +308,7 @@ def convert_pdf(
         if isinstance(exc, ConversionError):
             return done(Status.FAILED, str(exc))
         log.debug("OCR failure detail", exc_info=True)
+        result.retryable = _is_retryable(exc)
         return done(Status.FAILED, _friendly_ocrmypdf_error(exc))
 
     if sha256_file(source) != before_hash:  # should be impossible; check anyway
@@ -281,8 +320,24 @@ def convert_pdf(
     return done(Status.CONVERTED, f"OCR applied to {len(result.ocr_pages)} page(s).")
 
 
-def find_pdfs(inputs: list[Path], recursive: bool = True) -> list[Path]:
-    """Expand files and folders into a sorted, de-duplicated list of PDFs."""
+def is_partial_file(path: Path) -> bool:
+    """Temporary files written by ScanSearch while converting."""
+    return path.name.startswith(".") and ".partial-" in path.name
+
+
+def find_pdfs(inputs: list[Path], recursive: bool = True,
+              exclude: list[Path] | None = None) -> list[Path]:
+    """Expand files and folders into a sorted, de-duplicated list of PDFs.
+
+    Folders in ``exclude`` (e.g. an output folder inside an input folder) are
+    not searched, so ScanSearch never re-processes its own results.
+    """
+    excluded = [e.resolve() for e in (exclude or [])]
+
+    def is_excluded(p: Path) -> bool:
+        rp = p.resolve()
+        return any(rp == e or e in rp.parents for e in excluded)
+
     seen: set[Path] = set()
     found: list[Path] = []
     for item in inputs:
@@ -290,7 +345,8 @@ def find_pdfs(inputs: list[Path], recursive: bool = True) -> list[Path]:
         if item.is_dir():
             pattern = "**/*" if recursive else "*"
             candidates = sorted(p for p in item.glob(pattern)
-                                if p.is_file() and p.suffix.lower() == ".pdf")
+                                if p.is_file() and p.suffix.lower() == ".pdf"
+                                and not is_partial_file(p) and not is_excluded(p))
         else:
             candidates = [item]
         for c in candidates:

@@ -124,6 +124,10 @@ def activate_tesseract(explicit: str | None = None) -> TesseractInfo:
     from scansearch.winsupport import use_ascii_safe_temp
 
     use_ascii_safe_temp()  # Tesseract on Windows cannot read non-ASCII temp paths
+    # One thread per Tesseract process. Parallelism comes from running several
+    # pages/files at once; letting each Tesseract also spawn OpenMP threads
+    # oversubscribes the CPU and was measured to be up to 70x slower.
+    os.environ.setdefault("OMP_THREAD_LIMIT", "1")
     info = find_tesseract(explicit)
     folder = str(info.executable.parent)
     current = os.environ.get("PATH", "")
