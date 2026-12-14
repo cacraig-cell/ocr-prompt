@@ -284,13 +284,13 @@ class BatchSummary:
         parts = [f"{self.count(s)} {label}" for s, label in (
             (Status.CONVERTED, "converted"), (Status.NEEDS_REVIEW, "need review"),
             (Status.ALREADY_SEARCHABLE, "already searchable"), (Status.SKIPPED,
-            "unchanged (skipped)"), (Status.DUPLICATE, "duplicates"),
+            "unchanged (skipped)"), (Status.DUPLICATE, "duplicate(s)"),
             (Status.FAILED, "failed")) if self.count(s)]
         if self.not_processed:
             parts.append(f"{self.not_processed} not processed (stopped)")
         speed = f", {self.pages_per_minute:.0f} pages/min" if self.ocr_pages else ""
         return (", ".join(parts) or "nothing to do") + \
-            f" — {self.ocr_pages} pages OCR'd in {self.seconds:.0f}s{speed}"
+            f" - {self.ocr_pages} pages OCR'd in {self.seconds:.0f}s{speed}"
 
 
 def auto_workers(n_files: int) -> int:
